@@ -52,8 +52,11 @@ locals {
       [for s in pair.pkg.sharepoint_resources : {
         display_name           = s
         resource_origin_system = "SharePointOnline"
-        resource_origin_id     = "${trimsuffix(pair.pkg.sharepoint_base_url, "/")}/${s}"
-        access_type            = pair.pkg.access_type
+        # A "site/subsite" path onboards the site collection. Entitlement Management rejects a
+        # subsite URL as a catalog resource, but lists the subsite's permission groups as roles of the
+        # site collection resource.
+        resource_origin_id = "${trimsuffix(pair.pkg.sharepoint_base_url, "/")}/${split("/", trimsuffix(s, "/"))[0]}"
+        access_type        = coalesce(pair.pkg.sharepoint_access_type, pair.pkg.access_type)
       }]
     )
   }
@@ -212,12 +215,44 @@ locals {
   # the guard fires: "No SharePoint role ending with ' owners' found for access package
   # 'onboarding-access-package-department-X'. Check access_type and that the site's
   # permission groups exist."
+  # SharePoint permission group name suffix per access_type.
+  _sp_role_suffix = {
+    Member  = " members"
+    Owner   = " owners"
+    Visitor = " visitors"
+  }
+
+  # The last path segment of display_name names the site whose permission group is wanted. A
+  # site collection lists the groups of all its subsites as roles ("Human Resources Visitors"
+  # next to "LogixHealth-India Visitors"), so the role must be matched by site name as well as
+  # by suffix. Names are compared lowercase without spaces: the URL says "HumanResources", the
+  # role says "Human Resources".
+  _sp_role_site = {
+    for key, resource in { for r in local.resources : r.access_package_resource_association_key => r if r.resource_origin_system == "SharePointOnline" } :
+    key => resource.display_name == null ? "" : lower(replace(reverse(split("/", trimsuffix(resource.display_name, "/")))[0], " ", ""))
+  }
+
+  _sp_is_subsite = {
+    for key, resource in { for r in local.resources : r.access_package_resource_association_key => r if r.resource_origin_system == "SharePointOnline" } :
+    key => resource.display_name != null && length(split("/", trimsuffix(resource.display_name, "/"))) > 1
+  }
+
+  # A subsite only accepts a role named after it. A plain site prefers the role named after it
+  # and falls back to the first role with the suffix, as before.
   _sp_filtered_roles = {
     for key, resource in { for r in local.resources : r.access_package_resource_association_key => r if r.resource_origin_system == "SharePointOnline" } :
-    key => [
-      for role in data.msgraph_resource.sharepoint_catalog_resource_roles[key].output.all.value :
-      role if endswith(lower(tostring(role["displayName"])), resource.access_type == "Owner" ? " owners" : " members")
-    ]
+    key => (
+      length([
+        for role in data.msgraph_resource.sharepoint_catalog_resource_roles[key].output.all.value :
+        role if lower(replace(tostring(role["displayName"]), " ", "")) == "${local._sp_role_site[key]}${trimspace(local._sp_role_suffix[resource.access_type])}"
+        ]) > 0 ? [
+        for role in data.msgraph_resource.sharepoint_catalog_resource_roles[key].output.all.value :
+        role if lower(replace(tostring(role["displayName"]), " ", "")) == "${local._sp_role_site[key]}${trimspace(local._sp_role_suffix[resource.access_type])}"
+        ] : local._sp_is_subsite[key] ? [] : [
+        for role in data.msgraph_resource.sharepoint_catalog_resource_roles[key].output.all.value :
+        role if endswith(lower(tostring(role["displayName"])), local._sp_role_suffix[resource.access_type])
+      ]
+    )
   }
 
   # Pick the correct SP permission group role for each access package association.
@@ -227,7 +262,7 @@ locals {
   _sp_selected_role = {
     for key, resource in { for r in local.resources : r.access_package_resource_association_key => r if r.resource_origin_system == "SharePointOnline" } :
     key => length(local._sp_filtered_roles[key]) > 0 ? local._sp_filtered_roles[key][0] : tobool(
-      "No SharePoint role ending with '${resource.access_type == "Owner" ? " owners" : " members"}' found for access package '${key}'. Check access_type and that the site's permission groups exist."
+      "No SharePoint role ending with '${local._sp_role_suffix[resource.access_type]}' found for access package '${key}'. Check access_type and that the site's permission groups exist."
     )
   }
 }
