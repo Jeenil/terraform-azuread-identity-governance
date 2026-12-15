@@ -868,11 +868,15 @@ resource "msgraph_resource_action" "sharepoint-access-package-associations" {
 resource "null_resource" "sharepoint-access-package-role-scopes" {
   for_each = { for resource in local.resources : resource.access_package_resource_association_key => resource if resource.resource_origin_system == "SharePointOnline" }
 
-  triggers = {
-    package_id      = azuread_access_package.access-packages[each.value.access_package_key].id
-    scope_origin_id = each.value.resource_origin_id
-    role_suffix     = each.value.access_type == "Owner" ? " owners" : " members"
-  }
+  triggers = merge(
+    {
+      package_id      = azuread_access_package.access-packages[each.value.access_package_key].id
+      scope_origin_id = each.value.resource_origin_id
+      role_suffix     = local._sp_role_suffix[each.value.access_type]
+    },
+    # Added only for subsites so existing role scopes keep their triggers and are not replaced.
+    local._sp_is_subsite[each.key] ? { role_name = "${local._sp_role_site[each.key]}${trimspace(local._sp_role_suffix[each.value.access_type])}" } : {}
+  )
 
   provisioner "local-exec" {
     when        = destroy
@@ -882,6 +886,7 @@ resource "null_resource" "sharepoint-access-package-role-scopes" {
       PACKAGE_ID="${self.triggers.package_id}"
       SCOPE_ORIGIN_ID="${self.triggers.scope_origin_id}"
       ROLE_SUFFIX="${self.triggers.role_suffix}"
+      ROLE_NAME="${try(self.triggers.role_name, "")}"
       GRAPH_URL="https://graph.microsoft.com/v1.0"
       SCOPES_URL="$GRAPH_URL/identityGovernance/entitlementManagement/accessPackages/$PACKAGE_ID/resourceRoleScopes"
       ODATA_EXPAND='$expand'
@@ -945,13 +950,16 @@ resource "null_resource" "sharepoint-access-package-role-scopes" {
       fi
 
       # Match on the scope originId (the site url) plus the role display-name suffix, the
-      # same pairing local._sp_selected_role uses on create. Resolving the id at destroy
+      # same pairing local._sp_selected_role uses on create. A subsite also sets ROLE_NAME (its
+      # lowercase name without spaces plus the suffix), because the site collection scope carries
+      # the roles of every subsite. Resolving the id at destroy
       # time rather than storing it keeps this correct if the catalog resource was
       # re-onboarded and its role/scope GUIDs changed since the association was made.
       SCOPE_IDS=$(jq --raw-output \
         --arg oid "$SCOPE_ORIGIN_ID" \
         --arg suffix "$ROLE_SUFFIX" \
-        '.value[] | select(.scope.originId == $oid and (.role.displayName | ascii_downcase | endswith($suffix))) | .id' \
+        --arg name "$ROLE_NAME" \
+        '.value[] | select(.scope.originId == $oid and ((.role.displayName | ascii_downcase) | if $name == "" then endswith($suffix) else (gsub(" "; "") == $name) end)) | .id' \
         "$RESP")
 
       if [ -z "$SCOPE_IDS" ]; then

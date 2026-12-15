@@ -95,11 +95,12 @@ variable "entitlement_catalogs" {
         })))
       })))
 
-      group_resources      = optional(list(string), []) # Entra ID security/M365 group display names :resolved to object IDs via data source
-      teams_resources      = optional(list(string), []) # Teams team display names :resolved to the backing M365 group object IDs via data source. An entry that is already an object ID is used as-is :use that form when two Teams share a display name
-      sharepoint_resources = optional(list(string), []) # SharePoint site path suffixes e.g. "BrandDesigns" for /sites/BrandDesigns :requires sharepoint_base_url
-      sharepoint_base_url  = optional(string, "")       # Base SharePoint URL e.g. "https://contoso.sharepoint.com/sites" :required when sharepoint_resources is non-empty
-      access_type          = optional(string, "Member") # Role granted on all resolved resources in this package. "Member" or "Owner". Defaults to "Member"
+      group_resources        = optional(list(string), []) # Entra ID security/M365 group display names :resolved to object IDs via data source
+      teams_resources        = optional(list(string), []) # Teams team display names :resolved to the backing M365 group object IDs via data source. An entry that is already an object ID is used as-is :use that form when two Teams share a display name
+      sharepoint_resources   = optional(list(string), []) # SharePoint site path suffixes e.g. "BrandDesigns" for /sites/BrandDesigns, or "Site/Subsite" for a subsite group :requires sharepoint_base_url
+      sharepoint_base_url    = optional(string, "")       # Base SharePoint URL e.g. "https://contoso.sharepoint.com/sites" :required when sharepoint_resources is non-empty
+      access_type            = optional(string, "Member") # Role granted on all resolved resources in this package. "Member" or "Owner". Defaults to "Member"
+      sharepoint_access_type = optional(string)           # Role granted on SharePoint resources only: "Member", "Owner" or "Visitor". Defaults to access_type
 
       # Directly assign specific users to this package via an AdminAdd assignment request.
       # Use for one-off grants the auto_assignment_policy OData filter does not cover (the
@@ -165,6 +166,16 @@ variable "entitlement_catalogs" {
       ])
     ])
     error_message = "sharepoint_base_url must be set on any access package that has sharepoint_resources."
+  }
+
+  validation {
+    condition = alltrue([
+      for catalog in var.entitlement_catalogs : alltrue([
+        for pkg in catalog.access_packages :
+        pkg.sharepoint_access_type == null || contains(["Member", "Owner", "Visitor"], coalesce(pkg.sharepoint_access_type, "Member"))
+      ])
+    ])
+    error_message = "sharepoint_access_type must be \"Member\", \"Owner\" or \"Visitor\"."
   }
 
   # Names key the auto-assignment policy resource. A duplicate name inside one package collapses two
